@@ -1,0 +1,9 @@
+# Godot cache and imported artifacts
+.godot/
+
+# Build output
+build/
+
+# OS noise
+.DS_Store
+Thumbs.db
