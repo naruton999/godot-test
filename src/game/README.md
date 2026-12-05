@@ -59,6 +59,7 @@ cd src/game
 ```
 
 - universal（Intel x86_64 ＋ Apple Silicon arm64）の `.app` を生成します。
+- universal 書き出しのため、Project Settings の **Import ETC2 ASTC** を有効にしています。
 - macOS 上では**アドホック署名**を自動で行います。
 - Linux 上でもビルドできます（Godot 内蔵のアドホック署名）。実機起動確認は macOS で行ってください。
 - Gatekeeper の警告が出る場合は、`.app` を右クリック→「開く」で起動できます。
