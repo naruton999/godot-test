@@ -80,11 +80,35 @@ jobs:
           cp src/game/build/linux/STARSWEEP-linux.zip dist/
           cp src/game/build/web/STARSWEEP-web.zip dist/
 
-      - name: Upload build artifacts
+      - name: Upload macOS artifact
         uses: actions/upload-artifact@v7
         with:
-          name: starssweep-builds
-          path: dist/*.zip
+          name: starssweep-macos
+          path: dist/STARSWEEP-macos.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: starssweep-windows
+          path: dist/STARSWEEP-windows.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: starssweep-linux
+          path: dist/STARSWEEP-linux.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Web artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: starssweep-web
+          path: dist/STARSWEEP-web.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -98,10 +122,10 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - name: Download unsigned artifacts
+      - name: Download unsigned macOS artifact
         uses: actions/download-artifact@v8
         with:
-          name: starssweep-builds
+          name: starssweep-macos
           path: dist
 
       - name: Import Developer ID certificate
@@ -175,14 +199,37 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download build artifacts
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download macOS artifact
         uses: actions/download-artifact@v8
         with:
-          name: starssweep-builds
+          name: starssweep-macos
+          path: dist
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: starssweep-windows
+          path: dist
+
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: starssweep-linux
+          path: dist
+
+      - name: Download Web artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: starssweep-web
           path: dist
 
       - name: Download signed macOS artifact (if any)
-        continue-on-error: true
+        if: needs.macos_sign.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: starssweep-macos-signed
@@ -199,6 +246,7 @@ jobs:
       - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           args=()
@@ -209,5 +257,5 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
           else
             gh release create "$GITHUB_REF_NAME" dist/*.zip \
-              --title "$GITHUB_REF_NAME" --generate-notes "${args[@]}"
+              --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${args[@]}"
           fi

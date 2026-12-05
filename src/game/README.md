@@ -128,6 +128,17 @@ python3 -m http.server 8000
 - タグが `x.y.z` 形式なら、macOS / Windows のバージョン情報にも反映されます。
 - Linux の ZIP は実行権限を保持します。
 
+Actions の artifact は OS ごとに分かれています。
+
+| artifact | 内容 |
+|---|---|
+| `starssweep-macos` | `STARSWEEP-macos.zip` |
+| `starssweep-windows` | `STARSWEEP-windows.zip` |
+| `starssweep-linux` | `STARSWEEP-linux.zip` |
+| `starssweep-web` | `STARSWEEP-web.zip` |
+
+macOS の署名を有効にした場合は `starssweep-macos-signed` が追加され、リリースでは署名済みの ZIP が優先されます。
+
 ### macOS の署名・公証（任意）
 
 既定では無効です。有効化する場合は、リポジトリ変数 `MACOS_SIGNING=true` と次の Secrets を設定します。
