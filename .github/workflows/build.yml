@@ -1,0 +1,213 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  build:
+    name: Build (macOS / Windows / Linux / Web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Cache Godot export templates
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/godot/export_templates
+          key: godot-templates-${{ env.GODOT_VERSION }}
+
+      - name: Install Godot
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/godot"
+          curl -fsSL -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d "$HOME/godot"
+          chmod +x "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          echo "GODOT_BIN=$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Apply version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#v}"
+          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::warning::Tag '$GITHUB_REF_NAME' is not x.y.z; keeping the preset version."
+            exit 0
+          fi
+          sed -i -E \
+            -e "s|^application/short_version=.*|application/short_version=\"${v}\"|" \
+            -e "s|^application/version=.*|application/version=\"${v}\"|" \
+            -e "s|^application/product_version=.*|application/product_version=\"${v}\"|" \
+            -e "s|^application/file_version=.*|application/file_version=\"${v}\"|" \
+            src/game/export_presets.cfg
+          grep -n '^application/.*version' src/game/export_presets.cfg
+
+      - name: Import project
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --headless --path src/game --import
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --headless --path src/game --audio-driver Dummy \
+            res://tests/smoke_test.tscn
+
+      - name: Export all platforms
+        run: |
+          set -euo pipefail
+          (cd src/game && ./tools/build.sh all --install-templates)
+          mkdir -p dist
+          cp src/game/build/macos/STARSWEEP-macos.zip dist/
+          cp src/game/build/windows/STARSWEEP-windows.zip dist/
+          cp src/game/build/linux/STARSWEEP-linux.zip dist/
+          cp src/game/build/web/STARSWEEP-web.zip dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: starssweep-builds
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  # Optional Developer ID signing/notarization (disabled by default).
+  # Enable by setting the repository variable MACOS_SIGNING=true and the
+  # secrets documented in src/game/README.md.
+  macos_sign:
+    name: macOS signing (optional)
+    if: startsWith(github.ref, 'refs/tags/v') && vars.MACOS_SIGNING == 'true'
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download unsigned artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: starssweep-builds
+          path: dist
+
+      - name: Import Developer ID certificate
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MACOS_CERT_P12:-}" || -z "${MACOS_CERT_PASSWORD:-}" ]]; then
+            echo "::error::MACOS_CERT_P12 / MACOS_CERT_PASSWORD are not configured."
+            exit 1
+          fi
+          CERT_PATH="$RUNNER_TEMP/cert.p12"
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$CERT_PATH"
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT_PATH" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychain -d user -s "$KEYCHAIN"
+          security find-identity -v -p codesigning
+
+      - name: Sign and notarize macOS app
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          rm -rf app && mkdir app
+          ditto -x -k "$GITHUB_WORKSPACE/dist/STARSWEEP-macos.zip" app
+          APP="app/STARSWEEP.app"
+          codesign --force --deep --options runtime --sign "$MACOS_SIGN_IDENTITY" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+            ditto -c -k --keepParent "$APP" notarize.zip
+            xcrun notarytool submit notarize.zip \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --wait
+            xcrun stapler staple "$APP"
+          else
+            echo "::notice::Notarization skipped (APPLE_* secrets are not configured)."
+          fi
+          rm -f "$GITHUB_WORKSPACE/dist/STARSWEEP-macos.zip"
+          ditto -c -k --keepParent "$APP" "$GITHUB_WORKSPACE/dist/STARSWEEP-macos.zip"
+
+      - name: Upload signed macOS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: starssweep-macos-signed
+          path: dist/STARSWEEP-macos.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: |
+      always() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.build.result == 'success' &&
+      (needs.macos_sign.result == 'success' || needs.macos_sign.result == 'skipped')
+    needs: [build, macos_sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: starssweep-builds
+          path: dist
+
+      - name: Download signed macOS artifact (if any)
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: starssweep-macos-signed
+          path: dist-signed
+
+      - name: Prefer signed macOS artifact
+        run: |
+          set -euo pipefail
+          if [[ -f dist-signed/STARSWEEP-macos.zip ]]; then
+            cp dist-signed/STARSWEEP-macos.zip dist/STARSWEEP-macos.zip
+          fi
+          ls -l dist
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip \
+              --title "$GITHUB_REF_NAME" --generate-notes "${args[@]}"
+          fi
